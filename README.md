@@ -2,70 +2,94 @@
 
 ## Project Summary
 
-Joshua-Configuration is the on-device WebConfig service for Joshua’s Yocto/embedded-Linux target. It
-combines a Rust workspace with an Axum daemon, a reusable configuration engine, a no-build-step
-vanilla JavaScript frontend, JSON schemas, board manifests, and a Yocto layer for installation. The
-daemon is designed to run with a single-thread Tokio runtime and rustls, using JSON and ring files
-rather than a database. Its HTTP surface covers system identity, networking, services, updates,
-monitoring, logs, alerts, security, and I/O, with authentication, role checks, CSRF protection, and
-SSE for live state.
+Joshua-Configuration is an on-device configuration service for Joshua Yocto and embedded-Linux systems. It is written in C++17 with two principal concerns: the engine library (`engine/`) owns configuration state, schemas, board manifests, system appliers, monitoring, alerts, and persistence; the `webconfigd` daemon (`daemon/`, built on Drogon) exposes the HTTP service, authentication, CSRF protection, section APIs, and server-sent events. The frontend is vanilla JavaScript and is served without a Node build step. JSON schemas drive forms and validation, while `board-manifests/joshua.json` supplies board-specific data and a generic fallback supports other environments. The repository also contains a Yocto layer that packages the daemon, static assets, schemas, manifest, and hardened service unit into an image. Existing documentation describes a fake-sysroot harness so RAUC and systemd D-Bus interactions can be replaced by mocks during host tests; this makes the project testable without physical hardware, but does not prove production integration. The Makefile is the documented entry point for debug and release builds, tests, linting, formatting, and a fake-sysroot run. Everything builds inside Docker, so a host needs only make and Docker. The flagship safety behavior is provisional network configuration with a commit/confirm window and automatic rollback if connectivity is not confirmed. This README summarizes repository evidence rather than claiming that a device, TLS certificate, role flow, rollback, or Yocto image has been manually exercised. Consult `docs/` for API, schema, board-manifest, and readiness details.
 
-The engine owns configuration storage, schema validation, manifests, alert and monitoring state, and
-system appliers. The daemon bridges those operations to networkd, systemd, journald, firewall, GPIO,
-CAN, and other backends. Networking changes have a commit/confirm workflow intended to prevent
-remote lockout. Real RAUC/zbus interactions are paired with fake-sysroot and mock-oriented test
-paths so host tests do not require physical hardware. The frontend renders forms from
-`schemas/*.schema.json`, while board-specific values come from `board-manifests/joshua.json` with a
-generic fallback. Make targets document build, release, test, lint, vendoring, cross-compilation,
-and fake-sysroot execution. API, schema, board-manifest, planning, and audit documents provide
-further contracts; deployment behavior still needs confirmation.
-
-## Feature Inventory
+## Feature Status
 
 | # | Name / Description | Implemented? | Test Coverage? | Manual Test |
-| --- | --- | --- | --- | --- |
-|   1 | Rust workspace with engine and daemon crates | Implemented  | `make test` scope                         | [ ] Manual verification required |
-|   2 | Axum daemon and static frontend              | Implemented  | Partial HTTP integration tests            | [ ] Manual verification required |
-|   3 | rustls TLS                                   | Implemented  | Unknown deployment coverage               | [ ] Manual verification required |
-|   4 | Authentication, roles, and CSRF              | Implemented  | Partial daemon tests                      | [ ] Manual verification required |
-|   5 | Schema-driven forms and validation           | Implemented  | Unknown browser coverage                  | [ ] Manual verification required |
-|   6 | Joshua manifest and generic fallback         | Implemented  | Unknown                                   | [ ] Manual verification required |
-|   7 | Nine configuration/API sections              | Implemented  | Partial; `crates/webconfigd/src/tests.rs` | [ ] Manual verification required |
-|   8 | Engine persistence and system appliers       | Implemented  | Partial engine tests                      | [ ] Manual verification required |
-|   9 | Network confirm/rollback workflow            | Implemented  | Unknown timeout/reconnect coverage        | [ ] Manual verification required |
-|  10 | Real and fake system backends                | Implemented  | Partial fake-sysroot harness              | [ ] Manual verification required |
-|  11 | Server-sent events                           | Implemented  | Unknown                                   | [ ] Manual verification required |
-|  12 | Yocto `meta-webconfig` packaging             | Implemented  | Unknown image integration                 | [ ] Manual verification required |
-|  13 | Offline vendoring and three cross targets    | Implemented  | Build/lint commands documented            | [ ] Manual verification required |
-|  14 | Size-oriented release profile                | Implemented  | Unknown                                   | [ ] Manual verification required |
+|---:|---|---|---|---|
+| 1 | CMake build in Docker | Implemented | `make build`, `make test`, `make lint` | [ ] Manual verification required |
+| 2 | Configuration store (SQLite `config.db`) | Implemented | Engine tests | [ ] Manual verification required |
+| 3 | Schema-driven frontend forms and validation | Implemented | Schema/API tests present by layout; coverage unknown | [ ] Manual verification required |
+| 4 | Board manifest loading with Joshua and generic data | Implemented | Manifest parsing coverage unknown | [ ] Manual verification required |
+| 5 | Drogon daemon and section REST APIs | Implemented | HTTP tests against a fake sysroot | [ ] Manual verification required |
+| 6 | TLS serving | Implemented | Automated coverage not confirmed | [ ] Manual verification required |
+| 7 | Authentication, roles, and CSRF protection | Implemented | Dedicated breadth unknown | [ ] Manual verification required |
+| 8 | SSE monitoring/alert/event delivery | Partial | Integration coverage not confirmed | [ ] Manual verification required |
+| 9 | Provisional network changes with rollback window | Implemented | Test presence requires review | [ ] Manual verification required |
+| 10 | RAUC and systemd D-Bus real and fake backends | Partial | Fake-sysroot documented; real backend unverified | [ ] Manual verification required |
+| 11 | Yocto packaging layer and hardened unit | Implemented | BitBake build not verified | [ ] Manual verification required |
+| 12 | arm64 and armv7 images | Partial | Emulated buildx builds not run | [ ] Manual verification required |
 
-## Build and Test
+## Tests and Commands
 
-journald, firewall, GPIO, CAN, and other backend adapters. Networking changes have a commit/confirm
-An **on-device, browser-based configuration web UI** for the Joshua Yocto/embedded-Linux platform
-(TI Sitara AM62x). One small Rust daemon serves a vanilla-JS frontend over TLS; board-specific data
-lives in a single board-manifest file (`board-manifests/joshua.json`).
+```bash
+make build
+make test
+make test-sanitize
+make lint
+make run
+```
 
-> The full design specification lives in [`docs/webconfig-spec.md`](docs/webconfig-spec.md).
+The documented validation gate is `make build && make test && make lint`. See [PORTING.md](PORTING.md) for the Rust-to-C++ port and its known differences.
+
+## Limitations
+
+No physical board, browser role flow, TLS deployment, rollback timeout, RAUC update, or Yocto image was manually verified.
 
 ## What it is
 
-A field engineer or operator points a browser at the device (`https://<device>:8443`) and configures
-it: system identity, networking, services, updates, monitoring, logs, alerts, security, and I/O —
-all behind authenticated, role-based access with a commit/confirm rollback safety net for networking
-Cargo.toml                  # workspace, pinned deps, exact release profile
-Map your BSP `MACHINE` to its board manifest in
-`meta-webconfig/recipes-core/webconfig/webconfig-manifest.bbappend`. See
-[`meta-webconfig/README.md`](meta-webconfig/README.md).
+A field engineer or operator points a browser at the device
+(`https://<device>:8443`) and configures system identity, networking, services,
+updates, monitoring, logs, alerts, security and I/O, behind authenticated,
+role-based access. Network changes are provisional until confirmed.
 
-## Documentation
+- One daemon (`webconfigd`), state in SQLite, TLS by default.
+- Vanilla JS frontend, no build step.
+- Schema-driven forms: a new setting is a schema file, no UI code.
+- Real system backends on a device, mocks on a fake sysroot.
 
-- [Design specification](docs/webconfig-spec.md)
-- [REST API reference](docs/api-reference.md)
-- [Schema format](docs/schema-format.md)
-- [Board-manifest format](docs/board-manifest.md)
-- [Production-readiness audit](docs/planning/MasterPlan.md) and its
-  [acceptance checklist](docs/planning/Checkpoint.md)
+## Repository layout
+
+```
+engine/            C++ library: config store, appliers, schema, manifest, users, alerts
+daemon/            webconfigd: Drogon transport, sessions, CSRF, TLS, APIs, SSE, timers
+tests/             GoogleTest suites for both
+frontend/          vanilla JS
+schemas/           *.schema.json
+board-manifests/   joshua.json and the generic.yaml fallback
+docker/            build and runtime images
+```
+
+## Building
+
+Needs make and Docker (user in the `docker` group); no sudo.
+
+```bash
+make setup           # check Docker, install the buildx plugin if missing
+make build           # production image joshua-webconfigd
+make test            # tests, fake sysroot, no hardware
+make test-sanitize   # tests under ASan and UBSan
+make lint            # cppcheck and clang-format
+make fmt             # format sources
+make run             # run the image, state in ./data
+make run-mock        # run against a throw-away fake sysroot
+```
+
+## Environment
+
+`WEBCONFIG_PORT` (8443), `WEBCONFIG_PLAIN_PORT` (8080; 80 on the target),
+`WEBCONFIG_PLAIN_HTTP` (`1` serves the UI there instead of redirecting; set on
+the target), `WEBCONFIG_DATA_DIR`
+(`/data`), `WEBCONFIG_STATIC_DIR`, `WEBCONFIG_SYSROOT`, `WEBCONFIG_HOSTNAME`,
+`WEBCONFIG_PLATFORM`, `WEBCONFIG_LOG` (`RUST_LOG` is still read).
+
+## Deploying (Yocto)
+
+The recipes live in [meta-joshua](https://github.com/soccentric-joshua/meta-joshua)
+(`recipes-apps/webconfig`), including the systemd unit, environment file and
+polkit rule. The polkit rule's service list must match `service_allowlist` in
+`board-manifests/joshua.json`.
 
 ## License
 

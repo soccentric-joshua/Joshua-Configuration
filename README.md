@@ -1,20 +1,142 @@
 # Joshua-Configuration
 
-## Overview
+Web configuration service that runs on Joshua devices.
 
-On-device configuration service: a C++17 engine library and the `webconfigd` daemon with a vanilla JavaScript web UI. It runs on Joshua embedded Linux devices and builds inside Docker.
+The `webconfigd` daemon serves a web interface and a REST API for setting up a TI AM62A (SK-AM62A-LP) board: network, time, updates, users, firewall and more. It is for people who install and maintain a device. The daemon and its engine are C++17 (Drogon, SQLite, OpenSSL). The frontend is plain JavaScript with no build step.
+
+## Features
+
+- Network: wired and wireless interfaces, services and an MQTT broker connection
+- Time: clock, NTP, PTP and GNSS
+- Hardware pages: CAN, GPIO, serial, MCU, camera, display, LEDs, USB and PCI
+- Updates, and backup and restore (encrypted with a passphrase, or with secrets removed)
+- Access: users, TLS certificates, WireGuard, SSH, console, nftables firewall and secure boot status
+- Diagnostics: vitals, alarms, faults, logs and syslog forwarding
+- Identity, power, reboot and factory reset
+- Provisional network changes: a new static address is rolled back unless you confirm it in time (90 seconds by default)
+- Three roles, an audit log, and a lockout after repeated failed logins
+
+## Status
+
+- Tests run in a container against a fake system tree. They need no hardware.
+- No test on a real board is recorded in this repository. ARM images and the web interface in a browser are also recorded as not verified ([PORTING.md](PORTING.md)).
+- The packaged service is sandboxed and may write only to `/var/lib/webconfig`, while many settings are written under `/etc`. Applying settings on a device is unverified.
+- The Update page calls the `rauc` command. If it is missing, the page shows sample data, not the real slots. meta-joshua has no RAUC recipe.
+- The Telemetry page stores its settings, but nothing here publishes telemetry from them.
+- Rolling back SSH changes is incomplete.
+
+## Supported hardware
+
+The manifest `board-manifests/joshua.json` describes the board. It controls which hardware pages and services appear. For Joshua it lists serial, GPIO, CAN, I2C, SPI, a PRU, a microcontroller and a camera.
+
+On a device, `/etc/webconfig/board.yaml` overrides the packaged manifest. [generic.yaml](board-manifests/generic.yaml) is a template.
+
+## Quick start
+
+You need Linux, Git, Make and Docker that your user can run without sudo. The compiler and libraries are inside the containers.
+
+```sh
+git clone https://github.com/soccentric-joshua/Joshua-Configuration.git
+cd Joshua-Configuration
+make setup
+make run-mock
+```
+
+Open https://localhost:8443 and accept the self-signed certificate. `make run-mock` uses a fake system inside the container, so your computer is not changed. Press Ctrl+C to stop. Use `make run` to keep state in `./data` between runs.
+
+## Configuration
+
+The daemon listens on HTTPS port 8443. Port 8080 redirects to it. The containers publish only 8443. On a device, the settings in meta-joshua use plain port 80 and serve the interface there without encryption. Use the HTTPS port for anything sensitive.
+
+| Variable | Purpose (default) |
+| --- | --- |
+| `WEBCONFIG_PORT` | HTTPS port (8443) |
+| `WEBCONFIG_PLAIN_PORT` | Plain HTTP port (8080); 0 turns it off |
+| `WEBCONFIG_PLAIN_HTTP` | Set to 1 to serve the interface over plain HTTP instead of redirecting |
+| `WEBCONFIG_DATA_DIR` | Parent of the `webconfig/` state directory (`/data`) |
+| `WEBCONFIG_STATIC_DIR` | Frontend files (`/usr/share/webconfig/static`) |
+| `WEBCONFIG_SYSROOT` | Use another directory as the system root, for testing |
+| `WEBCONFIG_HOSTNAME` | Name in the generated certificate (`webconfig`) |
+| `WEBCONFIG_LOG` | Log level (`info`) |
+
+State is kept in the `webconfig/` directory: the SQLite database `config.db`, the certificate and its key.
+
+### First login
+
+There is no default account. The first visitor creates the administrator, with a password of at least 8 characters. Do this before you connect the device to an untrusted network.
+
+- `admin` can change everything.
+- `operator` can control services and GPIO, and change MQTT and application settings.
+- `viewer` can only read.
+
+Sessions end after 15 minutes without activity by default, and when the daemon restarts. A self-signed certificate is created at first start. Replace it on the TLS & VPN page.
+
+### API
+
+The REST API is under `/api/v1`. Live events come from `/api/v1/events`. The route table is in `daemon/src/app.cpp`. Requests that change something need the session cookie and the `x-csrf-token` header.
+
+To add a settings form for your own application, add a schema file to `schemas/`.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `make setup` | Check Docker and install buildx for your user |
+| `make build` | Build the `joshua-webconfigd` image |
+| `make run` | Build, then run in the foreground with state in `./data` |
+| `make run-mock` | Build, then run against a throw-away fake system |
+| `make docker-run`, `make docker-stop` | Start or remove a background container |
+| `make docker-logs`, `make docker-clean` | Follow its log, or remove the image |
+| `make docker-build-arm64`, `make docker-build-armv7` | Cross-build the image for ARM |
+| `make build-env` | Build the compiler image that the tests use |
+| `make test`, `make test-sanitize` | Run the tests, normally or under ASan and UBSan |
+| `make lint`, `make fmt` | Check with cppcheck and clang-format, or format in place |
+| `make check` | Build, test and lint |
+| `make ci` | Run the pipeline stages from `.basecamp.yml` |
+| `make clean`, `make help` | Remove build directories, or list all targets |
+
+## Testing
+
+```sh
+make test
+make lint
+```
+
+`make test` compiles the code and runs the GoogleTest suites in `tests/engine` and `tests/daemon`. After that, this manual smoke test starts the real daemon in the same container:
+
+```sh
+docker/cpp-run.sh sh docker/smoke.sh
+```
+
+## Repository layout
+
+| Path | Contents |
+| --- | --- |
+| `engine/` | Library that reads and applies settings |
+| `daemon/` | `webconfigd`: HTTP server, API, login |
+| `frontend/` | Web interface |
+| `schemas/` | JSON schemas for application settings forms |
+| `board-manifests/` | Board descriptions |
+| `tests/` | GoogleTest suites |
+| `docker/` | Dockerfile, container targets and smoke test |
+| `docs/` | Overview, getting started and diagram |
 
 ## How it fits
 
 ![How Joshua-Configuration fits in](docs/diagrams/system.drawio.svg)
 
-meta-joshua builds it into the device image. No runtime connection to another Joshua repository was confirmed in its code.
+meta-joshua fetches this repository and installs it in `joshua-image-production`. No runtime connection to another Joshua repository was found in the code.
 
-## Getting started
+## Documentation
 
-See [Getting started](docs/getting-started.md).
+- [Getting started](docs/getting-started.md)
+- [Overview](docs/overview.md)
+- [Porting notes](PORTING.md): the move from Rust to C++ and its open points
+- [Changelog](CHANGELOG.md)
 
-More detail: [Overview](docs/overview.md).
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems as described in [SECURITY.md](SECURITY.md), not in a public issue.
 
 ## License
 
